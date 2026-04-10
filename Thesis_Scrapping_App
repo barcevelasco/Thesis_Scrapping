@@ -1,4 +1,5 @@
 ## PENDIENTE - INSTALAR en terminal: pip install streamlit requests beautifulsoup4 pandas
+##streamlit run buscador_tesiuam.py
 
 import streamlit as st
 import requests
