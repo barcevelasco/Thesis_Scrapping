@@ -1,0 +1,284 @@
+## PENDIENTE - INSTALAR en terminal: pip install streamlit requests beautifulsoup4 pandas
+
+import streamlit as st
+import requests
+from bs4 import BeautifulSoup
+import pandas as pd
+from urllib.parse import quote, urlencode
+import time
+
+# Configuración de la página
+st.set_page_config(
+    page_title="Buscador TESIUNAM",
+    page_icon="📚",
+    layout="wide"
+)
+
+# Título de la aplicación
+st.title("📚 Buscador de Tesis TESIUNAM")
+st.markdown("### Búsqueda booleana en el repositorio de tesis de la UNAM")
+
+# Sidebar para la búsqueda
+st.sidebar.header("🔍 Configuración de búsqueda")
+
+# Entrada de términos de búsqueda
+st.sidebar.markdown("### Operadores booleanos:")
+st.sidebar.markdown("- Use **AND** para combinar términos")
+st.sidebar.markdown("- Use **OR** para alternativas")
+st.sidebar.markdown("- Use **NOT** para excluir términos")
+st.sidebar.markdown("- Ejemplo: `Mexico AND China`")
+
+terminos_busqueda = st.sidebar.text_input(
+    "Términos de búsqueda:",
+    value="Mexico AND China",
+    help="Ejemplo: 'Mexico AND China', 'economía AND México', 'cambio climático'"
+)
+
+# Rango de años
+st.sidebar.markdown("### Rango de años")
+col1, col2 = st.sidebar.columns(2)
+with col1:
+    año_inicio = st.number_input("Año inicio:", min_value=1900, max_value=2026, value=2020)
+with col2:
+    año_fin = st.number_input("Año fin:", min_value=1900, max_value=2026, value=2026)
+
+# Botón de búsqueda
+buscar = st.sidebar.button("🔍 Buscar tesis", type="primary", use_container_width=True)
+
+# Función para construir la URL de búsqueda
+def construir_url_busqueda(terminos, año_inicio, año_fin):
+    """Construye la URL para la búsqueda en TESIUNAM"""
+    base_url = "https://tesiunam.dgb.unam.mx/F"
+    
+    # Parámetros de búsqueda
+    params = {
+        'func': 'find-b',
+        'local_base': 'TES01',
+        'request': terminos,
+        'find_code': 'WTT',  # Búsqueda en título
+        'adjacent': 'N',
+        'filter_code_2': 'WYR',
+        'filter_request_2': str(año_inicio),
+        'filter_code_3': 'WYR',
+        'filter_request_3': str(año_fin)
+    }
+    
+    # Necesitamos obtener la sesión primero
+    session = requests.Session()
+    
+    # Primera petición para obtener la cookie de sesión
+    response = session.get("https://tesiunam.dgb.unam.mx/F?func=find-b-0&local_base=TES01")
+    
+    # Construir URL completa
+    url = f"{base_url}?{urlencode(params)}"
+    
+    return session, url
+
+# Función para extraer información de los resultados
+def extraer_resultados(html_content):
+    """Extrae la información de las tesis del HTML"""
+    soup = BeautifulSoup(html_content, 'html.parser')
+    resultados = []
+    
+    # Buscar las filas de la tabla de resultados
+    tabla = soup.find('table', class_='table')
+    if not tabla:
+        return resultados
+    
+    # Encontrar todas las filas de resultados (cada tesis)
+    filas = tabla.find_all('tr')
+    
+    for fila in filas:
+        celdas = fila.find_all('td')
+        if len(celdas) >= 5:  # Asegurar que tiene suficientes celdas
+            try:
+                # Extraer autor
+                autor_celda = celdas[2] if len(celdas) > 2 else None
+                autor = autor_celda.get_text(strip=True) if autor_celda else "No especificado"
+                
+                # Extraer título
+                titulo_celda = celdas[3] if len(celdas) > 3 else None
+                titulo = titulo_celda.get_text(strip=True) if titulo_celda else "Sin título"
+                
+                # Limpiar título (eliminar el número de referencia)
+                if '>' in titulo:
+                    titulo = titulo.split('>')[-1] if '>' in titulo else titulo
+                
+                # Extraer año
+                año_celda = celdas[4] if len(celdas) > 4 else None
+                año = año_celda.get_text(strip=True) if año_celda else "No especificado"
+                
+                # Extraer link del PDF (si existe)
+                link_pdf = None
+                link_celda = celdas[5] if len(celdas) > 5 else None
+                if link_celda:
+                    link_tag = link_celda.find('a')
+                    if link_tag and link_tag.get('href'):
+                        link_pdf = link_tag.get('href')
+                
+                resultados.append({
+                    'Autor': autor,
+                    'Título': titulo,
+                    'Año': año,
+                    'Link': link_pdf
+                })
+            except Exception as e:
+                continue
+    
+    return resultados
+
+# Función para realizar la búsqueda
+def realizar_busqueda(terminos, año_inicio, año_fin):
+    """Realiza la búsqueda y retorna los resultados"""
+    try:
+        # Limpiar términos de búsqueda
+        terminos_limpios = terminos.strip()
+        
+        # Construir URL con sesión
+        session, url = construir_url_busqueda(terminos_limpios, año_inicio, año_fin)
+        
+        # Realizar la petición
+        headers = {
+            'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36'
+        }
+        
+        response = session.get(url, headers=headers, timeout=30)
+        
+        if response.status_code == 200:
+            resultados = extraer_resultados(response.text)
+            return resultados, None
+        else:
+            return None, f"Error en la búsqueda: Código {response.status_code}"
+            
+    except requests.RequestException as e:
+        return None, f"Error de conexión: {str(e)}"
+    except Exception as e:
+        return None, f"Error inesperado: {str(e)}"
+
+# Función para paginar resultados
+def paginar_resultados(df, items_por_pagina=10):
+    """Divide los resultados en páginas"""
+    if df.empty:
+        return [], 0
+    
+    num_paginas = (len(df) + items_por_pagina - 1) // items_por_pagina
+    return num_paginas
+
+# Área principal para mostrar resultados
+if buscar:
+    if not terminos_busqueda:
+        st.error("❌ Por favor, ingrese términos de búsqueda")
+    else:
+        with st.spinner(f"🔍 Buscando tesis sobre: '{terminos_busqueda}'..."):
+            # Realizar la búsqueda
+            resultados, error = realizar_busqueda(terminos_busqueda, año_inicio, año_fin)
+            
+            if error:
+                st.error(error)
+            elif resultados:
+                # Crear DataFrame
+                df = pd.DataFrame(resultados)
+                
+                # Mostrar estadísticas
+                st.success(f"✅ Se encontraron {len(df)} tesis")
+                
+                # Filtros adicionales en la interfaz principal
+                st.markdown("### 📊 Filtros adicionales")
+                col_f1, col_f2 = st.columns(2)
+                with col_f1:
+                    filtro_autor = st.text_input("Filtrar por autor:", placeholder="Escriba el nombre del autor...")
+                with col_f2:
+                    filtro_titulo = st.text_input("Filtrar por título:", placeholder="Escriba palabras del título...")
+                
+                # Aplicar filtros
+                df_filtrado = df.copy()
+                if filtro_autor:
+                    df_filtrado = df_filtrado[df_filtrado['Autor'].str.contains(filtro_autor, case=False, na=False)]
+                if filtro_titulo:
+                    df_filtrado = df_filtrado[df_filtrado['Título'].str.contains(filtro_titulo, case=False, na=False)]
+                
+                if len(df_filtrado) < len(df):
+                    st.info(f"📌 Mostrando {len(df_filtrado)} de {len(df)} resultados después del filtro")
+                
+                # Paginación
+                items_por_pagina = st.selectbox("Resultados por página:", [10, 20, 50, 100])
+                
+                if not df_filtrado.empty:
+                    num_paginas = (len(df_filtrado) + items_por_pagina - 1) // items_por_pagina
+                    pagina_actual = st.number_input("Página:", min_value=1, max_value=num_paginas, value=1)
+                    
+                    inicio = (pagina_actual - 1) * items_por_pagina
+                    fin = inicio + items_por_pagina
+                    df_pagina = df_filtrado.iloc[inicio:fin]
+                    
+                    # Mostrar resultados
+                    st.markdown("### 📖 Resultados de la búsqueda")
+                    
+                    for idx, row in df_pagina.iterrows():
+                        with st.container():
+                            col1, col2 = st.columns([0.9, 0.1])
+                            with col1:
+                                st.markdown(f"**📄 {row['Título']}**")
+                                st.markdown(f"*👤 Autor:* {row['Autor']}")
+                                st.markdown(f"*📅 Año:* {row['Año']}")
+                                
+                                if row['Link'] and 'javascript' in str(row['Link']):
+                                    st.markdown("*🔒 Acceso:* Requiere autenticación")
+                                elif row['Link']:
+                                    st.markdown(f"*🔗 Enlace:* [Ver tesis]({row['Link']})")
+                                else:
+                                    st.markdown("*ℹ️ Información:* Sin enlace disponible")
+                            with col2:
+                                if row['Link'] and 'Acceso abierto' in str(row['Link']):
+                                    st.markdown("✅ **Acceso**\n**abierto**")
+                            
+                            st.divider()
+                    
+                    # Navegación de páginas
+                    col_p1, col_p2, col_p3 = st.columns([1, 2, 1])
+                    with col_p1:
+                        if pagina_actual > 1:
+                            if st.button("◀ Anterior"):
+                                st.session_state.pagina = pagina_actual - 1
+                                st.rerun()
+                    with col_p3:
+                        if pagina_actual < num_paginas:
+                            if st.button("Siguiente ▶"):
+                                st.session_state.pagina = pagina_actual + 1
+                                st.rerun()
+                    
+                    # Opción de descarga
+                    st.markdown("### 💾 Exportar resultados")
+                    csv = df_filtrado.to_csv(index=False)
+                    st.download_button(
+                        label="📥 Descargar resultados (CSV)",
+                        data=csv,
+                        file_name=f"tesis_{terminos_busqueda.replace(' ', '_')}.csv",
+                        mime="text/csv"
+                    )
+                else:
+                    st.warning("No hay resultados que coincidan con los filtros aplicados")
+            else:
+                st.warning("No se encontraron resultados para esta búsqueda")
+
+# Información adicional en la barra lateral
+st.sidebar.markdown("---")
+st.sidebar.markdown("### ℹ️ Información")
+st.sidebar.markdown("""
+**Acerca de:**  
+Esta aplicación busca tesis en el repositorio TESIUNAM de la UNAM.
+
+**Notas:**  
+- La búsqueda se realiza en el campo de título
+- Algunas tesis pueden tener acceso restringido
+- Los resultados incluyen tesis de 2020 en adelante (por defecto)
+
+**Consejos:**  
+- Use comillas para frases exactas: `"cambio climático"`
+- Combine términos con AND/OR/NOT
+- Sea específico para mejores resultados
+""")
+
+# Footer
+st.markdown("---")
+st.markdown("*Desarrollado para la búsqueda de tesis en TESIUNAM - UNAM*")
